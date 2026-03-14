@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Image Upload & Compression</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f0f2f5;
+      color: #333;
+      min-height: 100vh;
+      padding: 2rem;
+    }
+
+    h1 {
+      text-align: center;
+      margin-bottom: 2rem;
+      color: #1a1a2e;
+    }
+
+    .upload-section {
+      max-width: 500px;
+      margin: 0 auto 2rem;
+      background: #fff;
+      padding: 2rem;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+      text-align: center;
+    }
+
+    .upload-section input[type="file"] {
+      margin-bottom: 1rem;
+    }
+
+    .upload-section label {
+      display: block;
+      margin-bottom: 1rem;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+
+    .upload-section button {
+      background: #4361ee;
+      color: #fff;
+      border: none;
+      padding: 0.75rem 2rem;
+      border-radius: 8px;
+      font-size: 1rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .upload-section button:hover { background: #3a56d4; }
+    .upload-section button:disabled { background: #aaa; cursor: not-allowed; }
+
+    #progressLog {
+      max-width: 500px;
+      margin: 1rem auto;
+      font-size: 0.9rem;
+      color: #555;
+    }
+
+    #progressLog p {
+      padding: 0.25rem 0;
+      border-bottom: 1px solid #eee;
+    }
+
+    #progressLog p.done {
+      color: #2d6a4f;
+      font-weight: 600;
+    }
+
+    #status {
+      text-align: center;
+      margin: 1rem 0;
+      font-weight: 500;
+    }
+
+    .error { color: #e63946; }
+
+    .results {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.5rem;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+
+    .card h3 {
+      padding: 1rem;
+      background: #1a1a2e;
+      color: #fff;
+      text-align: center;
+    }
+
+    .card.metadata-card h3 {
+      background: #2d6a4f;
+    }
+
+    .card img {
+      width: 100%;
+      display: block;
+    }
+
+    .card .info {
+      padding: 0.75rem 1rem;
+      font-size: 0.85rem;
+      color: #666;
+      text-align: center;
+    }
+
+    .card .info p {
+      margin: 0.25rem 0;
+    }
+
+    .card .info a {
+      color: #4361ee;
+      text-decoration: none;
+    }
+
+    .card .info a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <h1>Image Upload & Compression</h1>
+
+  <div class="upload-section">
+    <form id="uploadForm">
+      <input type="file" id="fileInput" accept="image/*" required>
+      <br>
+      <label>
+        <input type="checkbox" id="watermarkToggle"> Add watermark
+      </label>
+      <button type="submit" id="uploadBtn">Upload Image</button>
+    </form>
+  </div>
+
+  <div id="progressLog"></div>
+  <div id="status"></div>
+  <div class="results" id="results"></div>
+
+  <script>
+    const form = document.getElementById('uploadForm');
+    const fileInput = document.getElementById('fileInput');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const watermarkToggle = document.getElementById('watermarkToggle');
+    const progressLog = document.getElementById('progressLog');
+    const status = document.getElementById('status');
+    const results = document.getElementById('results');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const file = fileInput.files[0];
+      if (!file) return;
+
+      uploadBtn.disabled = true;
+      progressLog.innerHTML = '';
+      results.innerHTML = '';
+      status.textContent = '';
+
+      const watermark = watermarkToggle.checked;
+      const jobId = crypto.randomUUID();
+
+      // Step 1: Open SSE connection first (avoids race condition)
+      const evtSource = new EventSource(`/upload-stream?jobId=${jobId}`);
+
+      evtSource.addEventListener('progress', (e) => {
+        const { message } = JSON.parse(e.data);
+        const p = document.createElement('p');
+        p.textContent = message;
+        progressLog.appendChild(p);
+      });
+
+      evtSource.addEventListener('done', (e) => {
+        evtSource.close();
+        const p = document.createElement('p');
+        p.className = 'done';
+        p.textContent = 'All done!';
+        progressLog.appendChild(p);
+
+        const data = JSON.parse(e.data);
+        renderResults(data);
+        uploadBtn.disabled = false;
+      });
+
+      evtSource.addEventListener('error', (e) => {
+        evtSource.close();
+        status.className = 'error';
+        status.textContent = 'Processing failed. Please try again.';
+        uploadBtn.disabled = false;
+      });
+
+      // Step 2: POST the file once SSE is open
+      evtSource.onopen = async () => {
+        try {
+          const formData = new FormData();
+          formData.append('image', file);
+
+          const res = await fetch(`/upload?jobId=${jobId}&watermark=${watermark}`, {
+            method: 'POST',
+            body: formData,
+          });
+
+          if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.error || 'Upload failed');
+          }
+        } catch (err) {
+          evtSource.close();
+          status.className = 'error';
+          status.textContent = 'Error: ' + err.message;
+          uploadBtn.disabled = false;
+        }
+      };
+    });
+
+    function renderResults(data) {
+      let html = '';
+
+      // Metadata card
+      if (data.metadata) {
+        const m = data.metadata;
+        html += `
+          <div class="card metadata-card">
+            <h3>Image Metadata</h3>
+            <div class="info">
+              <p><strong>Dimensions:</strong> ${m.width} x ${m.height}</p>
+              <p><strong>Format:</strong> ${m.format}</p>
+              <p><strong>Color Space:</strong> ${m.space}</p>
+              <p><strong>Channels:</strong> ${m.channels}</p>
+              <p><strong>Has Alpha:</strong> ${m.hasAlpha ? 'Yes' : 'No'}</p>
+              ${m.dpi ? `<p><strong>DPI:</strong> ${m.dpi}</p>` : ''}
+            </div>
+          </div>`;
+      }
+
+      // Image variant cards
+      const variants = [
+        { label: 'Original', url: data.original },
+        { label: 'High Quality', url: data.high },
+        { label: 'Medium Quality', url: data.medium },
+        { label: 'Low Quality', url: data.low },
+      ];
+
+      if (data.watermarked) {
+        variants.push({ label: 'Watermarked', url: data.watermarked });
+      }
+
+      html += variants.map(v => `
+        <div class="card">
+          <h3>${v.label}</h3>
+          <img src="${v.url}" alt="${v.label}">
+          <div class="info">
+            <a href="${v.url}" target="_blank" download>Download</a>
+          </div>
+        </div>
+      `).join('');
+
+      results.innerHTML = html;
+    }
+  </script>
+</body>
+</html>
